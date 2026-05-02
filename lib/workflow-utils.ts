@@ -1,4 +1,4 @@
-import type { Node, XYPosition } from "reactflow"
+import type { Node, XYPosition, Edge } from "reactflow"
 import type { NodeData } from "./types"
 
 let nodeIdCounter = 0
@@ -6,6 +6,20 @@ let nodeIdCounter = 0
 export const generateNodeId = (type: string): string => {
   nodeIdCounter++
   return `${type}-${nodeIdCounter}`
+}
+
+export const resetNodeIdCounter = (savedNodes: Node<NodeData>[]): void => {
+  let maxCounter = 0
+  savedNodes.forEach((node) => {
+    const match = node.id.match(/^[^-]+-(\d+)$/)
+    if (match) {
+      const counter = parseInt(match[1], 10)
+      if (counter > maxCounter) {
+        maxCounter = counter
+      }
+    }
+  })
+  nodeIdCounter = maxCounter
 }
 
 export const createNode = ({
@@ -111,4 +125,103 @@ const getDefaultDescription = (type: string): string => {
     default:
       return "Workflow node"
   }
+}
+
+export const isSelfLoop = (source: string, target: string): boolean => {
+  return source === target
+}
+
+export const isDuplicateEdge = (
+  source: string,
+  target: string,
+  existingEdges: Edge[]
+): boolean => {
+  return existingEdges.some(
+    (edge) => edge.source === source && edge.target === target
+  )
+}
+
+export const wouldCreateCycle = (
+  source: string,
+  target: string,
+  existingEdges: Edge[]
+): boolean => {
+  const adjacencyList: Record<string, string[]> = {}
+  
+  existingEdges.forEach((edge) => {
+    if (!adjacencyList[edge.source]) {
+      adjacencyList[edge.source] = []
+    }
+    adjacencyList[edge.source].push(edge.target)
+  })
+  
+  if (!adjacencyList[source]) {
+    adjacencyList[source] = []
+  }
+  adjacencyList[source].push(target)
+  
+  const visited: Set<string> = new Set()
+  const recursionStack: Set<string> = new Set()
+  
+  const hasCycleDFS = (node: string): boolean => {
+    visited.add(node)
+    recursionStack.add(node)
+    
+    const neighbors = adjacencyList[node] || []
+    for (const neighbor of neighbors) {
+      if (!visited.has(neighbor)) {
+        if (hasCycleDFS(neighbor)) {
+          return true
+        }
+      } else if (recursionStack.has(neighbor)) {
+        return true
+      }
+    }
+    
+    recursionStack.delete(node)
+    return false
+  }
+  
+  const allNodes = new Set<string>()
+  Object.keys(adjacencyList).forEach((key) => {
+    allNodes.add(key)
+    adjacencyList[key].forEach((n) => allNodes.add(n))
+  })
+  
+  for (const node of allNodes) {
+    if (!visited.has(node)) {
+      if (hasCycleDFS(node)) {
+        return true
+      }
+    }
+  }
+  
+  return false
+}
+
+export const validateConnection = (
+  source: string,
+  target: string,
+  existingEdges: Edge[]
+): { valid: boolean; message?: string } => {
+  if (isSelfLoop(source, target)) {
+    return { valid: false, message: "Cannot connect a node to itself" }
+  }
+  
+  if (isDuplicateEdge(source, target, existingEdges)) {
+    return { valid: false, message: "This connection already exists" }
+  }
+  
+  if (wouldCreateCycle(source, target, existingEdges)) {
+    return { valid: false, message: "This connection would create a cycle" }
+  }
+  
+  return { valid: true }
+}
+
+export const getEdgesConnectedToNode = (
+  nodeId: string,
+  edges: Edge[]
+): Edge[] => {
+  return edges.filter((edge) => edge.source === nodeId || edge.target === nodeId)
 }
