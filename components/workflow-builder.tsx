@@ -221,14 +221,14 @@ export default function WorkflowBuilder() {
         const nodesBefore = nodesBeforeDragRef.current
         const edgesBefore = edgesBeforeDragRef.current
         
-        const nodesChanged = JSON.stringify(nodesBefore) !== JSON.stringify(nodes)
+        const nodesChanged = JSON.stringify(nodesBefore) !== JSON.stringify(_nodes)
         
         if (nodesChanged) {
           saveToHistory({
             type: "MOVE_NODE",
             nodesBefore: nodesBefore,
             edgesBefore: edgesBefore,
-            nodesAfter: JSON.parse(JSON.stringify(nodes)),
+            nodesAfter: JSON.parse(JSON.stringify(_nodes)),
             edgesAfter: JSON.parse(JSON.stringify(edges)),
           })
         }
@@ -238,7 +238,7 @@ export default function WorkflowBuilder() {
         edgesBeforeDragRef.current = []
       }
     },
-    [nodes, edges, saveToHistory]
+    [edges, saveToHistory]
   )
 
   const handleNodesChange: OnNodesChange = useCallback(
@@ -426,18 +426,22 @@ export default function WorkflowBuilder() {
       return
     }
 
+    const { edges: cleanedEdges, cleaned } = cleanInvalidEdges(edges, nodes)
+    
     const workflow = {
       nodes,
-      edges,
+      edges: cleanedEdges,
     }
 
     const workflowString = JSON.stringify(workflow)
     localStorage.setItem("workflow", workflowString)
 
-    if (validation.warnings.length > 0) {
+    if (cleaned.length > 0) {
+      setEdges(cleanedEdges)
       toast({
-        title: "Workflow saved with warnings",
-        description: `${validation.warnings.length} warning(s): ${validation.warnings.slice(0, 2).join('; ')}${validation.warnings.length > 2 ? '...' : ''}`,
+        title: "Workflow saved with cleanup",
+        description: `${cleaned.length} invalid edge(s) were removed before saving: ${cleaned.slice(0, 3).join('; ')}${cleaned.length > 3 ? '...' : ''}`,
+        variant: "destructive",
       })
     } else {
       toast({
