@@ -22,6 +22,7 @@ import ReactFlow, {
   type NodeChange,
   type EdgeChange,
   MarkerType,
+  type NodeDragHandler,
 } from "reactflow"
 import "reactflow/dist/style.css"
 import { toast } from "@/components/ui/use-toast"
@@ -40,7 +41,9 @@ import {
   createNode, 
   validateConnection, 
   getEdgesConnectedToNode,
-  resetNodeIdCounter 
+  resetNodeIdCounter,
+  validateEdges,
+  cleanInvalidEdges,
 } from "@/lib/workflow-utils"
 import type { WorkflowNode } from "@/lib/types"
 
@@ -86,6 +89,7 @@ export default function WorkflowBuilder() {
   const isUndoRedoRef = useRef(false)
   const nodesBeforeDragRef = useRef<Node[]>([])
   const isDraggingRef = useRef(false)
+  const edgesBeforeDragRef = useRef<Edge[]>([])
 
   const saveToHistory = useCallback((action: HistoryAction) => {
     if (isUndoRedoRef.current) return
@@ -200,32 +204,46 @@ export default function WorkflowBuilder() {
     [edges, nodes, saveToHistory, setEdges],
   )
 
+  const handleNodeDragStart: NodeDragHandler = useCallback(
+    (_event, _node, _nodes) => {
+      if (!isDraggingRef.current && !isUndoRedoRef.current) {
+        nodesBeforeDragRef.current = JSON.parse(JSON.stringify(nodes))
+        edgesBeforeDragRef.current = JSON.parse(JSON.stringify(edges))
+        isDraggingRef.current = true
+      }
+    },
+    [nodes, edges]
+  )
+
+  const handleNodeDragStop: NodeDragHandler = useCallback(
+    (_event, _node, _nodes) => {
+      if (isDraggingRef.current && nodesBeforeDragRef.current.length > 0) {
+        const nodesBefore = nodesBeforeDragRef.current
+        const edgesBefore = edgesBeforeDragRef.current
+        
+        const nodesChanged = JSON.stringify(nodesBefore) !== JSON.stringify(nodes)
+        
+        if (nodesChanged) {
+          saveToHistory({
+            type: "MOVE_NODE",
+            nodesBefore: nodesBefore,
+            edgesBefore: edgesBefore,
+            nodesAfter: JSON.parse(JSON.stringify(nodes)),
+            edgesAfter: JSON.parse(JSON.stringify(edges)),
+          })
+        }
+        
+        isDraggingRef.current = false
+        nodesBeforeDragRef.current = []
+        edgesBeforeDragRef.current = []
+      }
+    },
+    [nodes, edges, saveToHistory]
+  )
+
   const handleNodesChange: OnNodesChange = useCallback(
     (changes: NodeChange[]) => {
       const removeChanges = changes.filter(c => c.type === 'remove')
-      const positionChanges = changes.filter(c => c.type === 'position' && c.dragging === true)
-      const positionStartChanges = changes.filter(c => c.type === 'position' && c.dragging === false && c.position)
-      
-      if (positionStartChanges.length > 0 && !isDraggingRef.current) {
-        nodesBeforeDragRef.current = [...nodes]
-        isDraggingRef.current = true
-      }
-      
-      if (positionChanges.length > 0) {
-        const currentNodes = [...nodes]
-        changes.forEach((change) => {
-          if (change.type === 'position') {
-            const nodeIndex = currentNodes.findIndex(n => n.id === change.id)
-            if (nodeIndex !== -1 && change.position) {
-              currentNodes[nodeIndex] = {
-                ...currentNodes[nodeIndex],
-                position: change.position,
-              }
-            }
-          }
-        })
-        setNodes(currentNodes)
-      }
       
       if (removeChanges.length > 0) {
         const nodeIdsToRemove = removeChanges.map(c => c.id)
@@ -265,25 +283,6 @@ export default function WorkflowBuilder() {
     },
     [nodes, edges, selectedNode, onNodesChange, setNodes, setEdges, saveToHistory],
   )
-
-  const handleNodeDragStop = useCallback(() => {
-    if (isDraggingRef.current && nodesBeforeDragRef.current.length > 0) {
-      const nodesChanged = JSON.stringify(nodesBeforeDragRef.current) !== JSON.stringify(nodes)
-      
-      if (nodesChanged) {
-        saveToHistory({
-          type: "MOVE_NODE",
-          nodesBefore: nodesBeforeDragRef.current,
-          edgesBefore: [...edges],
-          nodesAfter: [...nodes],
-          edgesAfter: [...edges],
-        })
-      }
-      
-      isDraggingRef.current = false
-      nodesBeforeDragRef.current = []
-    }
-  }, [nodes, edges, saveToHistory])
 
   const handleEdgesChange: OnEdgesChange = useCallback(
     (changes: EdgeChange[]) => {
@@ -416,6 +415,17 @@ export default function WorkflowBuilder() {
       return
     }
 
+    const validation = validateEdges(edges, nodes)
+    
+    if (!validation.valid) {
+      toast({
+        title: "Cannot save invalid workflow",
+        description: `Found ${validation.errors.length} error(s): ${validation.errors.slice(0, 2).join('; ')}${validation.errors.length > 2 ? '...' : ''}`,
+        variant: "destructive",
+      })
+      return
+    }
+
     const workflow = {
       nodes,
       edges,
@@ -424,10 +434,17 @@ export default function WorkflowBuilder() {
     const workflowString = JSON.stringify(workflow)
     localStorage.setItem("workflow", workflowString)
 
-    toast({
-      title: "Workflow saved",
-      description: "Your workflow has been saved successfully",
-    })
+    if (validation.warnings.length > 0) {
+      toast({
+        title: "Workflow saved with warnings",
+        description: `${validation.warnings.length} warning(s): ${validation.warnings.slice(0, 2).join('; ')}${validation.warnings.length > 2 ? '...' : ''}`,
+      })
+    } else {
+      toast({
+        title: "Workflow saved",
+        description: "Your workflow has been saved successfully",
+      })
+    }
   }
 
   const loadWorkflow = () => {
@@ -445,6 +462,14 @@ export default function WorkflowBuilder() {
     try {
       const { nodes: savedNodes, edges: savedEdges } = JSON.parse(savedWorkflow)
       
+      if (!Array.isArray(savedNodes)) {
+        throw new Error("Invalid workflow format: nodes must be an array")
+      }
+      
+      const validatedEdges = Array.isArray(savedEdges) ? savedEdges : []
+      
+      const { edges: cleanedEdges, cleaned } = cleanInvalidEdges(validatedEdges, savedNodes)
+      
       resetNodeIdCounter(savedNodes)
       
       historyRef.current = []
@@ -452,17 +477,25 @@ export default function WorkflowBuilder() {
       updateHistoryButtons()
       
       setNodes(savedNodes)
-      setEdges(savedEdges)
+      setEdges(cleanedEdges)
       setSelectedNode(null)
       
-      toast({
-        title: "Workflow loaded",
-        description: "Your workflow has been loaded successfully",
-      })
+      if (cleaned.length > 0) {
+        toast({
+          title: "Workflow loaded with warnings",
+          description: `${cleaned.length} invalid edge(s) were removed: ${cleaned.slice(0, 3).join('; ')}${cleaned.length > 3 ? '...' : ''}`,
+          variant: "destructive",
+        })
+      } else {
+        toast({
+          title: "Workflow loaded",
+          description: "Your workflow has been loaded successfully",
+        })
+      }
     } catch (error) {
       toast({
         title: "Error loading workflow",
-        description: "There was an error loading your workflow",
+        description: error instanceof Error ? error.message : "There was an error loading your workflow",
         variant: "destructive",
       })
     }
@@ -533,6 +566,7 @@ export default function WorkflowBuilder() {
               onDragOver={onDragOver}
               onNodeClick={onNodeClick}
               onPaneClick={onPaneClick}
+              onNodeDragStart={handleNodeDragStart}
               onNodeDragStop={handleNodeDragStop}
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
